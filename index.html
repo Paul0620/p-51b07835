@@ -27,7 +27,7 @@ p{flex-basis:100%;margin:0;min-height:1.5em;text-align:center}
 </form>
 <script>
 (() => {
-const L = {"salt":"jt+Pi+Q9LvhEEWg9KS4LbA==","iter":1000000,"iv":"dkMMU0iWS5+zLXpp","key":"ndiS7ZVwBr8Z9uJH0nNBNCN4kL+UGCjf3kRkDIJPvOL9qIKLO6epzuJAKHFYNOFT","chunk":1048576,"page":"98a8b7eca1dfa.bin","pack":"98a8b7eca1dfb.bin"};
+const L = {"salt":"jt+Pi+Q9LvhEEWg9KS4LbA==","iter":1000000,"iv":"RhfUeQ1/uGZlVuNJ","key":"9r/wDCDR9gOHyR/a+sNPFG5ZjJIqUTHFlll6fKIl08xRvQAdwIJggXJF12roxnJh","chunk":1048576,"page":"09b675185b27a.bin","pack":"09b675185b27b.bin"};
 const $ = i => document.getElementById(i);
 const un = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const say = t => { $('f').hidden = false; $('m').textContent = t; };
@@ -115,7 +115,20 @@ const start = async dek => {
   }, 200);
 };
 
+// 브라우저에 남은 옛 페이지면 한 번만 새로 연다. 2.5초 안에 답이 없으면 그냥 간다.
+const fresh = async () => {
+  try {
+    const c = new AbortController(), t = setTimeout(() => c.abort(), 2500);
+    const r = await fetch(location.href.split('#')[0], { cache: 'reload', signal: c.signal });
+    const s = r.ok ? await r.text() : ''; clearTimeout(t);
+    const now = (s.match(/"page":"([^"]+)"/) || [])[1];
+    if (!now || now === L.page || sessionStorage.getItem('new') === now) return true;
+    sessionStorage.setItem('new', now); location.reload(); return false;
+  } catch { return true; }
+};
+
 const main = async () => {
+  if (!await fresh()) return;
   if (!(window.crypto && crypto.subtle)) return say('이 주소에서는 열 수 없습니다. https 주소로 열어 주세요.');
   const old = await recall();
   if (old) {
