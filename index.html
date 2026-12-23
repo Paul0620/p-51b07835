@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
+<title>비밀번호</title>
+<style>
+html,body{margin:0;height:100%;background:#111;color:#eee;font:16px/1.5 -apple-system,'Apple SD Gothic Neo','Noto Sans KR',sans-serif}
+body{display:flex;align-items:center;justify-content:center}
+form{display:flex;flex-wrap:wrap;gap:8px;width:min(320px,84vw)}
+form[hidden]{display:none}
+input,button{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid #555;box-sizing:border-box}
+input{flex:1;min-width:0;background:#1c1c1c;color:#fff}
+button{background:#eee;color:#111;border-color:#eee}
+button:disabled{opacity:.5}
+p{flex-basis:100%;margin:0;min-height:1.5em;text-align:center}
+</style>
+</head>
+<body>
+<form id="f" method="post" hidden>
+<input id="p" type="password" aria-label="비밀번호" placeholder="비밀번호" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go">
+<button id="b">열기</button>
+<p id="m" role="alert"></p>
+</form>
+<script>
+(() => {
+const L = {"salt":"jt+Pi+Q9LvhEEWg9KS4LbA==","iter":1000000,"iv":"DHgAxVMqWx5JGvFG","key":"FhxJm9dIUPk6MzcwrEjli647+RtihC4pzVo/1oHBOJeQA+is+pXH/7cEjwsTWSF8","chunk":1048576,"page":"64379da234d9a.bin","pack":"64379da234d9b.bin"};
+const $ = i => document.getElementById(i);
+const un = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const say = t => { $('f').hidden = false; $('m').textContent = t; };
+const CUT = '받다가 끊겼습니다. 새로 고쳐 주세요.';
+const MB = n => (n / 1e6).toFixed(1);
+
+// 푼 키만(꺼내 볼 수 없는 꼴로) 이 브라우저에 기억한다. 비밀번호는 어디에도 적지 않는다.
+const slot = location.pathname.replace(/index\.html$/, '');
+const store = (mode, fn) => new Promise((ok, no) => {
+  const o = indexedDB.open('lock', 1);
+  o.onupgradeneeded = () => o.result.createObjectStore('k');
+  o.onerror = () => no(o.error);
+  o.onsuccess = () => {
+    const db = o.result, t = db.transaction('k', mode), r = fn(t.objectStore('k'));
+    t.oncomplete = () => { db.close(); ok(r.result); };
+    t.onerror = t.onabort = () => { db.close(); no(t.error); };
+  };
+});
+const recall = () => store('readonly', s => s.get(slot)).catch(() => null);
+const keep = k => store('readwrite', s => s.put(k, slot)).catch(() => {});
+const forget = () => store('readwrite', s => s.delete(slot)).catch(() => {});
+
+const derive = async pw => {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: un(L.salt), iterations: L.iter }, base, { name: 'AES-GCM', length: 256 }, false, ['unwrapKey']);
+};
+const unwrap = kek => crypto.subtle.unwrapKey('raw', un(L.key), kek, { name: 'AES-GCM', iv: un(L.iv) }, 'AES-GCM', false, ['decrypt']);
+
+// 잠긴 파일을 조각(L.chunk)마다 받는 대로 풀어 내보낸다. 잠긴 사본은 조각 하나만큼만 들고 있다.
+const nonce = (id, n, last) => { const v = new DataView(new ArrayBuffer(12)); v.setUint32(0, id); v.setUint32(4, n); v.setUint32(8, last ? 1 : 0); return v.buffer; };
+const plain = (body, dek, id, onBytes) => {
+  const rd = body.getReader(), size = L.chunk + 16;
+  let buf = new Uint8Array(size), have = 0, n = 0, rest = null, end = false;
+  const open = (len, last) => crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce(id, n++, last) }, dek, buf.subarray(0, len));
+  return new ReadableStream({
+    async pull(c) {
+      for (;;) {
+        // 버퍼가 찼고 뒤에 더 있을 때만 '마지막 아님'으로 푼다
+        while (!rest && !end) { const r = await rd.read(); if (r.done) end = true; else if (r.value.length) { rest = r.value; onBytes(rest.length); } }
+        if (end) { const out = await open(have, true); buf = null; c.enqueue(new Uint8Array(out)); c.close(); return; }
+        if (have === size) { const out = await open(size, false); have = 0; c.enqueue(new Uint8Array(out)); return; }
+        const k = Math.min(size - have, rest.length);
+        buf.set(rest.subarray(0, k), have); have += k;
+        rest = k < rest.length ? rest.subarray(k) : null;
+      }
+    },
+    cancel(e) { return rd.cancel(e); }
+  }, { highWaterMark: 0 });
+};
+
+const start = async dek => {
+  const net = window.fetch.bind(window);
+  const res = await net(L.page).catch(() => { throw Error(CUT); });
+  if (!res.ok) throw Error('새 판이 올라왔습니다. 잠시 뒤 새로 고쳐 주세요.');
+  const g = JSON.parse(await new Response(plain(res.body, dek, 0, () => {})).text());
+  const got = {}, total = g.pack + g.wasm;
+  let note = null;
+  const show = () => {
+    if (!note) return;
+    const s = Math.min(total, (got.pack || 0) + (got.wasm || 0));
+    note.textContent = s < total ? `받는 중 ${MB(s)} / ${MB(total)}MB` : '여는 중…';
+  };
+  const count = k => { got[k] = 0; return n => { got[k] += n; show(); }; };
+  // 게임이 달라고 하는 두 파일만 가로챈다. 나머지는 그대로 둔다.
+  window.fetch = async (q, o) => {
+    const name = new URL(typeof q === 'string' ? q : q.url || q, document.baseURI).pathname.split('/').pop();
+    if (name !== 'index.pck' && name !== 'index.wasm') return net(q, o);
+    const pack = name === 'index.pck';
+    const r = await net(pack ? L.pack : q, o).catch(() => { throw Error(CUT); });
+    if (!r.ok) return r;
+    if (pack) return new Response(plain(r.body, dek, 1, count('pack')), { headers: { 'content-type': 'application/octet-stream' } });
+    const add = count('wasm'), rd = r.body.getReader();
+    return new Response(new ReadableStream({
+      async pull(c) { const x = await rd.read(); if (x.done) c.close(); else { add(x.value.length); c.enqueue(x.value); } },
+      cancel(e) { return rd.cancel(e); }
+    }, { highWaterMark: 0 }), { headers: { 'content-type': 'application/wasm' } });
+  };
+  document.open(); document.write(g.html); document.close();
+  note = document.createElement('div');
+  note.style.cssText = 'position:fixed;left:0;right:0;bottom:14%;text-align:center;color:#ccc;font:14px/1.4 -apple-system,sans-serif;pointer-events:none;z-index:9';
+  document.body.appendChild(note); show();
+  const t = setInterval(() => {   // 켜지면(불러오기 가림막이 사라지면) 또는 오류 글이 뜨면 치운다
+    const s = document.getElementById('status'), e = document.getElementById('status-notice');
+    if (!s || (e && e.style.display === 'block')) { note.remove(); note = null; clearInterval(t); }
+  }, 200);
+};
+
+const main = async () => {
+  if (!(window.crypto && crypto.subtle)) return say('이 주소에서는 열 수 없습니다. https 주소로 열어 주세요.');
+  const old = await recall();
+  if (old) {
+    const dek = await unwrap(old).catch(() => null);
+    if (dek) return start(dek).catch(e => say(e.message));
+    await forget();
+  }
+  say(''); 
+};
+$('f').onsubmit = async e => {
+  e.preventDefault();
+  const pw = $('p').value.replace(/[\s-]/g, '').toLowerCase();
+  if (!pw || $('b').disabled) return;
+  $('b').disabled = true; say('확인하는 중…');
+  try {
+    const kek = await derive(pw);
+    const dek = await unwrap(kek).catch(() => null);
+    if (!dek) { say('비밀번호가 맞지 않습니다'); $('p').select(); return; }
+    $('p').value = ''; $('p').blur();
+    await keep(kek);
+    await start(dek);
+  } catch (x) { say(x.message || CUT); }
+  finally { const b = $('b'); if (b) b.disabled = false; }
+};
+main();
+})();
+</script>
+</body>
+</html>
